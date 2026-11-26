@@ -816,6 +816,7 @@ impl Connection {
                                         NAME_CURSOR,
                                         conn.inner.clone(), enabled || conn.show_remote_cursor);
                                 }
+                                conn.informatech_avis_presse_papiers_cm();
                             } else if &name == "clipboard" {
                                 conn.clipboard = enabled;
                                 conn.send_permission(Permission::Clipboard, enabled).await;
@@ -824,6 +825,7 @@ impl Connection {
                                         super::clipboard_service::NAME,
                                         conn.inner.clone(), conn.can_sub_clipboard_service());
                                 }
+                                conn.informatech_avis_presse_papiers_cm();
                             } else if &name == "audio" {
                                 // InformaTech (S-072): the --cm switch cannot turn a refused kind back on.
                                 let enabled = crate::common::informatech_bascule_cm(keys::OPTION_ENABLE_AUDIO, enabled);
@@ -2357,13 +2359,14 @@ impl Connection {
                 self.can_sub_clipboard_service(),
             );
         }
-        self.informatech_avis_presse_papiers_cm();
     }
 
-    /// S-098b: the client's window shows the switch's current value. Also sent right after each Login to the window,
-    /// which rebuilds the client row: a password login applies the viewer's options before the window has the row.
+    /// S-098b: the client's window shows whether the technician can copy from this PC's clipboard right now: the real
+    /// gate (the client's clipboard and keyboard permissions and the technician's switch), not the switch alone. Sent
+    /// whenever the gate may change, and right after each Login to the window, which rebuilds the client row: a password
+    /// login applies the viewer's options before the window has the row.
     fn informatech_avis_presse_papiers_cm(&mut self) {
-        let enabled = self.informatech_presse_papiers_vers_technicien;
+        let enabled = self.can_sub_clipboard_service();
         self.send_to_cm(ipc::Data::SwitchPermission {
             name: crate::common::INFORMATECH_CM_PRESSE_PAPIERS_CLIENT.to_owned(),
             enabled,
@@ -2419,7 +2422,7 @@ impl Connection {
             privacy_mode: self.privacy_mode,
             from_switch: self.from_switch,
         });
-        if self.informatech_presse_papiers_vers_technicien {
+        if self.can_sub_clipboard_service() {
             self.informatech_avis_presse_papiers_cm();
         }
     }
@@ -4957,6 +4960,7 @@ impl Connection {
 
     async fn update_options(&mut self, o: &OptionMessage) {
         log::info!("Option update: {:?}", o);
+        let informatech_avis_avant = self.can_sub_clipboard_service();
         if let Ok(q) = o.image_quality.enum_value() {
             let image_quality;
             if let ImageQuality::NotSet = q {
@@ -5104,6 +5108,9 @@ impl Connection {
                     );
                 }
             }
+        }
+        if self.can_sub_clipboard_service() != informatech_avis_avant {
+            self.informatech_avis_presse_papiers_cm();
         }
         // For compatibility with old versions ( < 1.2.4 ).
         if hbb_common::get_version_number(&self.lr.version)
@@ -8079,11 +8086,22 @@ mod test {
         let tout = include_str!("connection.rs");
         let src = &tout[..tout.find("#[cfg(test)]").expect("test module")];
         let place = |quoi: &str| src.find(quoi).unwrap_or_else(|| panic!("not found: {quoi}"));
-        let valeur = place("self.informatech_presse_papiers_vers_technicien = ouvert;");
         let avis = place("fn informatech_avis_presse_papiers_cm(&mut self) {");
-        assert!(src[valeur..avis].contains("self.informatech_avis_presse_papiers_cm();"));
         let corps = &src[avis..place("fn informatech_valeur_presse_papiers(")];
-        assert!(corps.contains("let enabled = self.informatech_presse_papiers_vers_technicien;"));
+        // The real gate, so the band also follows the client's own clipboard and keyboard permissions.
+        assert!(corps.contains("let enabled = self.can_sub_clipboard_service();"));
+        let options = place("async fn update_options(&mut self, o: &OptionMessage) {");
+        let avant = place("let informatech_avis_avant = self.can_sub_clipboard_service();");
+        let apres = place("if self.can_sub_clipboard_service() != informatech_avis_avant {");
+        assert!(options < avant && avant < place("self.informatech_appliquer_presse_papiers_client(o);"));
+        assert!(place("self.disable_keyboard = q == BoolOption::Yes;") < apres);
+        assert!(src[apres..apres + 200].contains("self.informatech_avis_presse_papiers_cm();"));
+        for (permission, champ) in [("keyboard", "conn.keyboard = enabled;"), ("clipboard", "conn.clipboard = enabled;")] {
+            let bras = place(format!("if &name == \"{permission}\" {{").as_str());
+            let affecte = bras + src[bras..].find(champ).expect(champ);
+            let suivant = affecte + src[affecte..].find("} else if &name == ").expect("next permission");
+            assert!(src[affecte..suivant].contains("conn.informatech_avis_presse_papiers_cm();"), "{permission}");
+        }
         assert!(corps.contains("self.send_to_cm(ipc::Data::SwitchPermission {"));
         assert!(corps.contains("name: crate::common::INFORMATECH_CM_PRESSE_PAPIERS_CLIENT.to_owned(),"));
         // A password login applies the options before the window gets its Login, which resets the row: resend after it.
@@ -8092,7 +8110,7 @@ mod test {
         let corps = &src[login..fin];
         let envoi = corps.find("self.send_to_cm(ipc::Data::Login {").expect("Login");
         assert!(envoi < corps.find("self.informatech_avis_presse_papiers_cm();").expect("resend after Login"));
-        assert!(corps.contains("if self.informatech_presse_papiers_vers_technicien {"));
+        assert!(corps.contains("if self.can_sub_clipboard_service() {"));
         // Window side: the named switch is caught before the generic arm and stored on the row that is redrawn.
         let cm = include_str!("../ui_cm_interface.rs");
         let place_cm = |quoi: &str| cm.find(quoi).unwrap_or_else(|| panic!("not found: {quoi}"));
