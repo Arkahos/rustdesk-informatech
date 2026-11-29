@@ -45,6 +45,12 @@ pub(crate) fn publier(conn_id: i32, ouvert: bool) {
     ecrire(mot);
 }
 
+/// The service starts: no connection has the gate open (Scylla 29/11).
+pub(crate) fn demarrer() {
+    OUVERTS.lock().unwrap().clear();
+    ecrire(FERME);
+}
+
 /// `conn_id` closed.
 pub(crate) fn retirer(conn_id: i32) {
     let mot = {
@@ -85,5 +91,23 @@ mod tests {
         assert_eq!(appliquer(&mut s, 3, false), OUVERT);
         assert_eq!(appliquer(&mut s, 4, false), FERME);
         assert_eq!(appliquer(&mut s, 5, false), FERME);
+    }
+
+    /// Scylla 29/11: two connections, the gate open on one; the other closes → still open; the last one → closed.
+    #[test]
+    fn a_closing_connection_only_removes_itself() {
+        let mut s = BTreeSet::new();
+        assert_eq!(appliquer(&mut s, 7, true), OUVERT);
+        assert_eq!(appliquer(&mut s, 8, false), OUVERT, "the other connection's close");
+        assert_eq!(appliquer(&mut s, 7, false), FERME, "the last open connection drops");
+    }
+
+    /// Every Login and every gate change writes a fresh `t`, even when the word does not change (Scylla 29/11: a
+    /// second connection starting while the first keeps the gate open must not leave a value older than its --cm).
+    #[test]
+    fn every_publication_writes() {
+        let src = include_str!("informatech_presse_papiers.rs");
+        let publier = &src[src.find("pub(crate) fn publier(").unwrap()..src.find("/// The service starts").unwrap()];
+        assert!(publier.contains("ecrire(mot);") && !publier.contains("if "));
     }
 }

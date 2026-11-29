@@ -701,6 +701,8 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         // InformaTech (S-076 C): the connection log's folder is closed and its file re-created before any connection.
         #[cfg(windows)]
         crate::informatech_journal::demarrer();
+        // InformaTech (S-098b, Scylla 29/11): no connection yet, so the Hub pill's state starts closed.
+        crate::informatech_presse_papiers::demarrer();
         std::thread::spawn(move || {
             if let Err(err) = crate::ipc::start("") {
                 log::error!("Failed to start ipc: {}", err);
