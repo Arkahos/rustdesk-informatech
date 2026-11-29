@@ -39,27 +39,30 @@ pub(crate) fn appliquer(ouverts: &mut BTreeSet<i32>, conn_id: i32, ouvert: bool)
     }
 }
 
+// Every write happens while OUVERTS is held (Argos 29/11): two connections never publish out of order, so the last
+// value written is always the current set's. `ecrire` takes no other lock but the logger's.
+
 /// `conn_id`'s clipboard gate is now `ouvert` (or not): the published state follows.
 pub(crate) fn publier(conn_id: i32, ouvert: bool) {
-    let mot = appliquer(&mut OUVERTS.lock().unwrap(), conn_id, ouvert);
+    let mut ouverts = OUVERTS.lock().unwrap();
+    let mot = appliquer(&mut ouverts, conn_id, ouvert);
     ecrire(mot);
 }
 
 /// The service starts: no connection has the gate open (Scylla 29/11).
 pub(crate) fn demarrer() {
-    OUVERTS.lock().unwrap().clear();
+    let mut ouverts = OUVERTS.lock().unwrap();
+    ouverts.clear();
     ecrire(FERME);
 }
 
 /// `conn_id` closed.
 pub(crate) fn retirer(conn_id: i32) {
-    let mot = {
-        let mut ouverts = OUVERTS.lock().unwrap();
-        if !ouverts.contains(&conn_id) {
-            return;
-        }
-        appliquer(&mut ouverts, conn_id, false)
-    };
+    let mut ouverts = OUVERTS.lock().unwrap();
+    if !ouverts.contains(&conn_id) {
+        return;
+    }
+    let mot = appliquer(&mut ouverts, conn_id, false);
     ecrire(mot);
 }
 
@@ -109,5 +112,20 @@ mod tests {
         let src = include_str!("informatech_presse_papiers.rs");
         let publier = &src[src.find("pub(crate) fn publier(").unwrap()..src.find("/// The service starts").unwrap()];
         assert!(publier.contains("ecrire(mot);") && !publier.contains("if "));
+    }
+
+    /// Argos 29/11: each function writes while it holds the set's lock (one guard, kept to the end of the function).
+    #[test]
+    fn writes_happen_under_the_lock() {
+        let src = include_str!("informatech_presse_papiers.rs");
+        let code = &src[..src.find("#[cfg(test)]").unwrap()];
+        for f in ["pub(crate) fn publier(", "pub(crate) fn demarrer(", "pub(crate) fn retirer("] {
+            let debut = code.find(f).unwrap_or_else(|| panic!("{f}"));
+            let corps = &code[debut..debut + code[debut..].find("\n}").unwrap()];
+            let garde = corps.find("let mut ouverts = OUVERTS.lock().unwrap();").unwrap_or_else(|| panic!("{f}: guard"));
+            let ecrit = corps.find("ecrire(").unwrap_or_else(|| panic!("{f}: write"));
+            assert!(garde < ecrit, "{f}");
+            assert!(!corps.contains("drop(") && !corps.contains("= {"), "{f}: the guard must live until the write");
+        }
     }
 }
