@@ -2426,6 +2426,9 @@ impl Connection {
         });
         if self.can_sub_clipboard_service() {
             self.informatech_avis_presse_papiers_cm();
+        } else {
+            // Each session writes its state, closed too: the Hub reads a value older than the session as unknown.
+            crate::informatech_presse_papiers::publier(self.inner.id(), false);
         }
     }
 
@@ -8118,6 +8121,7 @@ mod test {
         let envoi = corps.find("self.send_to_cm(ipc::Data::Login {").expect("Login");
         assert!(envoi < corps.find("self.informatech_avis_presse_papiers_cm();").expect("resend after Login"));
         assert!(corps.contains("if self.can_sub_clipboard_service() {"));
+        assert!(corps.contains("crate::informatech_presse_papiers::publier(self.inner.id(), false);"));
         // Window side: the named switch is caught before the generic arm and stored on the row that is redrawn.
         let cm = include_str!("../ui_cm_interface.rs");
         let place_cm = |quoi: &str| cm.find(quoi).unwrap_or_else(|| panic!("not found: {quoi}"));
