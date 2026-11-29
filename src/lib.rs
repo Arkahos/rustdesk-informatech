@@ -14,6 +14,9 @@ pub mod informatech_rotation;
 /// InformaTech (S-076 C): the service logs every authorized incoming connection for the client's Hub. Compiled
 /// everywhere (its file format is tested on any host); it only runs in the Windows service.
 mod informatech_journal;
+/// InformaTech (S-098b): the service publishes whether the technician can copy from this PC's clipboard, for the
+/// client's Hub pill. Compiled everywhere (its rule is tested on any host); it only writes in the Windows service.
+mod informatech_presse_papiers;
 #[cfg(not(any(target_os = "ios")))]
 /// cbindgen:ignore
 mod server;

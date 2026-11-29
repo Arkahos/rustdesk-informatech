@@ -2367,6 +2367,8 @@ impl Connection {
     /// login applies the viewer's options before the window has the row.
     fn informatech_avis_presse_papiers_cm(&mut self) {
         let enabled = self.can_sub_clipboard_service();
+        // Adrien 29/11: in the Hub flow this window is not on screen, so the Hub pill shows the same state.
+        crate::informatech_presse_papiers::publier(self.inner.id(), enabled);
         self.send_to_cm(ipc::Data::SwitchPermission {
             name: crate::common::INFORMATECH_CM_PRESSE_PAPIERS_CLIENT.to_owned(),
             enabled,
@@ -7091,6 +7093,7 @@ mod raii {
             // InformaTech (S-076 C): the end of what `debut` noted when this connection was authorized.
             #[cfg(windows)]
             crate::informatech_journal::fin(self.0);
+            crate::informatech_presse_papiers::retirer(self.0);
             if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
                 video_service::VIDEO_QOS
@@ -8090,6 +8093,10 @@ mod test {
         let corps = &src[avis..place("fn informatech_valeur_presse_papiers(")];
         // The real gate, so the band also follows the client's own clipboard and keyboard permissions.
         assert!(corps.contains("let enabled = self.can_sub_clipboard_service();"));
+        // Adrien 29/11: the same value reaches the Hub pill, and a closed connection leaves it.
+        assert!(corps.contains("crate::informatech_presse_papiers::publier(self.inner.id(), enabled);"));
+        let fin = place("crate::informatech_journal::fin(self.0);");
+        assert!(src[fin..fin + 200].contains("crate::informatech_presse_papiers::retirer(self.0);"));
         let options = place("async fn update_options(&mut self, o: &OptionMessage) {");
         let avant = place("let informatech_avis_avant = self.can_sub_clipboard_service();");
         let apres = place("if self.can_sub_clipboard_service() != informatech_avis_avant {");
