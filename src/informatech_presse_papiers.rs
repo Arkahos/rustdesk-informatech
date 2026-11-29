@@ -9,8 +9,8 @@
 //! - `ouvert` while at least one connection has the clipboard gate open (`can_sub_clipboard_service`), `ferme`
 //!   otherwise. A connection leaves the set when it closes.
 //! - The Hub shows the line only for `ouvert` written after the current session's `--cm` started: a value left by an
-//!   engine that stopped never vouches for a later session. Anything else reads as closed (the line is information,
-//!   not the gate itself).
+//!   engine that stopped never vouches for a later session. Anything else during a session reads as unknown and the
+//!   pill shows a neutral line (over-informing is the safe side: the line is information, not the gate itself).
 //! - Best effort: a failed write is logged once per change and never touches the session.
 
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -41,24 +41,26 @@ pub(crate) fn appliquer(ouverts: &mut BTreeSet<i32>, conn_id: i32, ouvert: bool)
 
 // Every write happens while OUVERTS is held (Argos 29/11): two connections never publish out of order, so the last
 // value written is always the current set's. `ecrire` takes no other lock but the logger's.
+// A poisoned lock is taken anyway: `retirer` runs from AuthedConnID::drop, and a panic while unwinding would abort
+// the SYSTEM service (Scylla 29/11).
 
 /// `conn_id`'s clipboard gate is now `ouvert` (or not): the published state follows.
 pub(crate) fn publier(conn_id: i32, ouvert: bool) {
-    let mut ouverts = OUVERTS.lock().unwrap();
+    let mut ouverts = OUVERTS.lock().unwrap_or_else(|e| e.into_inner());
     let mot = appliquer(&mut ouverts, conn_id, ouvert);
     ecrire(mot);
 }
 
 /// The service starts: no connection has the gate open (Scylla 29/11).
 pub(crate) fn demarrer() {
-    let mut ouverts = OUVERTS.lock().unwrap();
+    let mut ouverts = OUVERTS.lock().unwrap_or_else(|e| e.into_inner());
     ouverts.clear();
     ecrire(FERME);
 }
 
 /// `conn_id` closed.
 pub(crate) fn retirer(conn_id: i32) {
-    let mut ouverts = OUVERTS.lock().unwrap();
+    let mut ouverts = OUVERTS.lock().unwrap_or_else(|e| e.into_inner());
     if !ouverts.contains(&conn_id) {
         return;
     }
@@ -122,7 +124,7 @@ mod tests {
         for f in ["pub(crate) fn publier(", "pub(crate) fn demarrer(", "pub(crate) fn retirer("] {
             let debut = code.find(f).unwrap_or_else(|| panic!("{f}"));
             let corps = &code[debut..debut + code[debut..].find("\n}").unwrap()];
-            let garde = corps.find("let mut ouverts = OUVERTS.lock().unwrap();").unwrap_or_else(|| panic!("{f}: guard"));
+            let garde = corps.find("let mut ouverts = OUVERTS.lock().unwrap_or_else(|e| e.into_inner());").unwrap_or_else(|| panic!("{f}: guard"));
             let ecrit = corps.find("ecrire(").unwrap_or_else(|| panic!("{f}: write"));
             assert!(garde < ecrit, "{f}");
             assert!(!corps.contains("drop(") && !corps.contains("= {"), "{f}: the guard must live until the write");
