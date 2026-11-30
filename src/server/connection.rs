@@ -8123,7 +8123,8 @@ mod test {
         let src = &tout[..tout.find("#[cfg(test)]").expect("test module")];
         let place = |quoi: &str| src.find(quoi).unwrap_or_else(|| panic!("not found: {quoi}"));
         let sub = place("fn can_sub_clipboard_service(&self) -> bool {");
-        assert!(src[sub..sub + 400].contains("&& self.informatech_hub_visible\n    }"));
+        let fin_sub = sub + src[sub..].find("\n    }").expect("end of can_sub_clipboard_service");
+        assert!(src[sub..fin_sub].contains("&& self.informatech_hub_visible"));
         assert!(src.contains("informatech_hub_visible: false,"));
         let fichiers = place("} else if is_file_data_request(&clip) && !self.informatech_hub_visible {");
         assert!(fichiers < place("} else if let Some(clip) = msg_2_clip(clip) {"));
