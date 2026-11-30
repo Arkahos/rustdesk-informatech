@@ -397,6 +397,7 @@ pub struct Connection {
     // by peer
     disable_clipboard: bool,
     informatech_presse_papiers_vers_technicien: bool,
+    informatech_hub_visible: bool,
     // by peer
     disable_audio: bool,
     // by peer
@@ -611,6 +612,7 @@ impl Connection {
             enable_file_transfer: false,
             disable_clipboard: false,
             informatech_presse_papiers_vers_technicien: false,
+            informatech_hub_visible: false,
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
@@ -1171,6 +1173,7 @@ impl Connection {
                 _ = second_timer.tick() => {
                     #[cfg(windows)]
                     conn.portable_check();
+                    conn.informatech_verifier_hub();
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
@@ -2343,6 +2346,7 @@ impl Connection {
             && self.peer_keyboard_enabled()
             && crate::get_builtin_option(keys::OPTION_ONE_WAY_CLIPBOARD_REDIRECTION) != "Y"
             && self.informatech_presse_papiers_vers_technicien
+            && self.informatech_hub_visible
     }
 
     /// InformaTech (S-098, Adrien 23/11): the technician's clipboard reaches this PC as before; this PC's clipboard
@@ -2352,6 +2356,7 @@ impl Connection {
             return;
         };
         self.informatech_presse_papiers_vers_technicien = ouvert;
+        self.informatech_hub_visible = ouvert && crate::informatech_presse_papiers::hub_visible();
         if let Some(s) = self.server.upgrade() {
             s.write().unwrap().subscribe(
                 super::clipboard_service::NAME,
@@ -2373,6 +2378,28 @@ impl Connection {
             name: crate::common::INFORMATECH_CM_PRESSE_PAPIERS_CLIENT.to_owned(),
             enabled,
         });
+    }
+
+    /// S-108 (Scylla 30/11): the client's clipboard reaches the technician only while the client can see it, i.e. the
+    /// Hub (whose pill shows the state) runs in this session; `--cm` has no window of its own. Re-read every second
+    /// while the switch is on: a Hub that quits closes the direction.
+    fn informatech_verifier_hub(&mut self) {
+        let visible = self.informatech_presse_papiers_vers_technicien && crate::informatech_presse_papiers::hub_visible();
+        if visible == self.informatech_hub_visible {
+            return;
+        }
+        let avant = self.can_sub_clipboard_service();
+        self.informatech_hub_visible = visible;
+        if let Some(s) = self.server.upgrade() {
+            s.write().unwrap().subscribe(
+                super::clipboard_service::NAME,
+                self.inner.clone(),
+                self.can_sub_clipboard_service(),
+            );
+        }
+        if self.can_sub_clipboard_service() != avant {
+            self.informatech_avis_presse_papiers_cm();
+        }
     }
 
     /// The switch's new value from the viewer's option: NotSet (or a value this build does not know) changes nothing.
@@ -3496,6 +3523,8 @@ impl Connection {
                         // One-way file transfer: never serve this side's clipboard files to the peer.
                     } else if is_file_data_request(&clip) && !self.informatech_presse_papiers_vers_technicien {
                         // InformaTech (S-098): files copied on this side follow its text clipboard.
+                    } else if is_file_data_request(&clip) && !self.informatech_hub_visible {
+                        // S-108: and only while the client can see it.
                     } else if let Some(clip) = msg_2_clip(clip) {
                         // InformaTech (A9-2): on Windows the --cm process serves file copy and paste; with file
                         // transfer refused the peer's clipboard files never reach it, whatever its switch says.
@@ -8084,6 +8113,29 @@ mod test {
         let corps = &src[valeur..suivante];
         assert!(corps.contains("super::clipboard_service::NAME") && corps.contains("self.can_sub_clipboard_service()"));
         assert!(applique < valeur);
+    }
+
+    /// S-108: with the switch on, nothing of this PC's clipboard crosses unless the Hub runs in this session, checked
+    /// when the switch opens and every second after (a Hub that quits closes the direction).
+    #[test]
+    fn informatech_s108_client_clipboard_needs_a_visible_notice() {
+        let tout = include_str!("connection.rs");
+        let src = &tout[..tout.find("#[cfg(test)]").expect("test module")];
+        let place = |quoi: &str| src.find(quoi).unwrap_or_else(|| panic!("not found: {quoi}"));
+        let sub = place("fn can_sub_clipboard_service(&self) -> bool {");
+        assert!(src[sub..sub + 400].contains("&& self.informatech_hub_visible\n    }"));
+        assert!(src.contains("informatech_hub_visible: false,"));
+        let fichiers = place("} else if is_file_data_request(&clip) && !self.informatech_hub_visible {");
+        assert!(fichiers < place("} else if let Some(clip) = msg_2_clip(clip) {"));
+        let valeur = place("self.informatech_presse_papiers_vers_technicien = ouvert;");
+        let ouverture = "self.informatech_hub_visible = ouvert && crate::informatech_presse_papiers::hub_visible();";
+        assert!(src[valeur..valeur + 200].contains(ouverture));
+        let minuterie = place("_ = second_timer.tick() => {");
+        assert!(src[minuterie..minuterie + 200].contains("conn.informatech_verifier_hub();"));
+        let verif = place("fn informatech_verifier_hub(&mut self) {");
+        let corps = &src[verif..place("fn informatech_valeur_presse_papiers(")];
+        assert!(corps.contains("super::clipboard_service::NAME"));
+        assert!(corps.contains("self.informatech_avis_presse_papiers_cm();"));
     }
 
     /// S-098b: every value the switch takes is passed on to the client's connection manager window, which shows it.
